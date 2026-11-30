@@ -1,0 +1,49 @@
+Assets Usage Terms — Non-Commercial Fan Assets (Runtime Only)
+
+Notice on Nature of the Assets
+The bundled visual assets under `assets/` (including character animations,
+images, and packed bundles `assets/**/pet.pack`) are unofficial, non-commercial
+fan-made assets. They are inspired by the blue whale personification concept
+popularized by online creators, independently produced using AI tools and
+post-processed by the author for use in this plugin.
+
+Permitted Use
+- Personal, non-commercial, local runtime display solely as part of the
+  `dsh-bvs-pets` plugin.
+
+Restrictions
+- Do NOT extract, unpack, copy, redistribute, or re-host these assets
+  standalone or in other projects.
+- Do NOT use these assets for any commercial purpose, paid distribution, or
+  model training.
+
+Disclaimer & Takedown
+- This project is an unofficial community plugin and is NOT affiliated with,
+  endorsed by, or sponsored by DeepSeek or any original community artist.
+- All trademarks, brand names, and third-party creative concepts belong to
+  their respective owners.
+- If you are a rights holder or original creator and believe any asset or
+  naming in this repository infringes your rights, please open a GitHub Issue
+  and the relevant content will be promptly removed or replaced.
+
+---
+
+素材使用说明 — 非官方同人素材（仅限本地非商业运行）
+
+素材性质说明
+本仓库 `assets/` 目录下的视觉素材（包括角色动画、图像及打包资源 `assets/**/pet.pack`）
+属于非官方、非商业性质的同人作品。其灵感源自网络社区广泛流传的“蓝鲸鱼娘”拟人化创意，
+由作者借助 AI 工具独立制作并经后期抠像与动作编排加工而成，仅供本插件配套使用。
+
+允许范围
+- 仅限作为 `dsh-bvs-pets` 插件的一部分，在个人本地环境中非商业运行与展示。
+
+使用限制
+- 禁止提取、解包、复制、二次分发或将素材单独搬运至其他项目；
+- 禁止将素材用于任何商业用途、付费分发或模型训练。
+
+免责与侵权处理声明
+- 本项目为非官方社区插件，与 DeepSeek 官方及任何社区原画师均无隶属、合作或背书关系；
+- 涉及的商标、品牌名称及第三方创意归其各自权利人所有；
+- 如任何权利人或原作者认为本仓库中的素材或命名涉及侵权或不当，请通过 GitHub Issue 联系，
+  我们将第一时间核实并下架或替换相关内容。
