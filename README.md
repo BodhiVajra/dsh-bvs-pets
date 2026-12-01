@@ -4,9 +4,9 @@ DSH 窗口里的桌面宠物插件。
 
 A desktop pet plugin that lives inside the DSH window.
 
-当前内置角色为 DeepSeek：透明 WebM 动画，可拖动。她沿窗口底部自己走动，路远时改成小跑；鼠标靠近会躲开，靠在边上让不开时会阻拦。平时随机切换表情，右键可以指定一段表情或阻拦。
+当前内置角色为 DeepSeek：透明 WebM 动画，可拖动。她会沿窗口底部自己走动，平时随机切换表情，右键可以直接指定一段表情。
 
-Currently features DeepSeek: transparent WebM animations, draggable. She walks along the bottom of the window and jogs when the trip is long, sidesteps the cursor, and blocks when she cannot move aside. She also changes expressions on her own. Right-click to play a chosen expression or the block clip.
+Currently features DeepSeek: transparent WebM animations, draggable. She walks along the bottom of the window and changes expressions on her own. Right-click to play a chosen expression.
 
 目前仅在 DSH 窗口内运行。
 
@@ -16,10 +16,9 @@ Currently only runs inside the DSH window.
 
 - 透明背景 WebM 动画 / Transparent WebM animations
 - 可拖动定位 / Draggable
-- 沿窗口底部自动走动，路远时小跑 / Walks along the window bottom, jogs on longer trips
-- 鼠标靠近时躲避，让不开时阻拦 / Sidesteps the cursor, and blocks when she cannot move aside
+- 沿窗口底部自动走动 / Walks along the window bottom
 - 随机切换表情 / Random expression changes
-- 右键菜单选择表情或阻拦 / Right-click menu for an expression or the block clip
+- 右键菜单选择表情 / Right-click menu for choosing an expression
 - 位置与显示设置本地保存，刷新后保留 / Position and display settings are saved locally and persist across refreshes
 
 ## Installation / 安装
@@ -99,9 +98,9 @@ The repository contains everything needed to run.
 
   Basic pet (DeepSeek) running inside the DSH window
 
-- [x] 窗口内走动、小跑、躲避鼠标、阻拦
+- [x] 窗口内自动走动与表情切换
 
-  Walking, jogging, cursor dodge, and blocking inside the window
+  Autonomous walking and expression switching inside the window
 
 - [ ] 更多内置角色 / More built-in characters
 - [ ] 更丰富的互动（点击反应、状态联动等）

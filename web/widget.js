@@ -13,16 +13,17 @@
   var CONFIG_KEY = 'dsh-mypet.config.v1'
   var POS_PREFIX = 'dsh-mypet.pos.v2.'
   var MAX_ALLOWED = 8
-  var DEFAULT_SIZE = 240
+  var MIN_SIZE = 120
+  var MAX_SIZE = 480
+  var DEFAULT_SIZE = 320
 
   var state = {
     pets: [],
-    config: { selected: null, max: 2, size: DEFAULT_SIZE },
+    config: { selected: null, max: 2, size: DEFAULT_SIZE, customSize: false },
     nodes: {},
     panel: null,
     gear: null,
     menu: null,
-    cursor: null,
     obstacles: [],
     obstacleAt: 0,
     frame: 0,
@@ -39,11 +40,13 @@
       ? cfg.selected.filter(function (x) { return typeof x === 'string' })
       : null
     var max = Number.isFinite(cfg.max) ? Math.round(cfg.max) : 2
-    var size = Number.isFinite(cfg.size) ? Math.round(cfg.size) : DEFAULT_SIZE
+    var customSize = Boolean(cfg.customSize)
+    var size = customSize && Number.isFinite(cfg.size) ? Math.round(cfg.size) : DEFAULT_SIZE
     return {
       selected: selected,
       max: Math.max(1, Math.min(MAX_ALLOWED, max)),
-      size: Math.max(80, Math.min(360, size)),
+      size: Math.max(MIN_SIZE, Math.min(MAX_SIZE, size)),
+      customSize: customSize,
     }
   }
 
@@ -145,7 +148,7 @@
     var actions = pet.actions || {}
     return Object.keys(actions).filter(function (name) {
       var group = actions[name].group
-      return group === 'social' || group === 'meal' || group === 'protest' || group === 'block'
+      return group === 'social' || group === 'meal' || group === 'protest'
     })
   }
 
@@ -184,7 +187,7 @@
   var ACTION_LABELS = {
     shy: '害羞', sajiao: '撒娇', eat: '吃饭', angry: '生气',
     cute: '装可爱', sad: '伤心', argue: '狡辩', show: '表现',
-    walk: '走路', jog: '小跑', dodge: '躲避', block: '阻拦',
+    walk: '走路',
   }
 
   function actionLabel(action, name) {
@@ -201,16 +204,20 @@
     node.nextWander = performance.now() + 900 + Math.random() * 1200
   }
 
-  // Freeze the current clip on its last frame. Every clip is authored to end in
-  // the rest pose, so the held frame is the pose the pet rests in.
-  function holdEnd(node) {
+  // Freeze the current clip on its rest frame. When `atTime` is given (e.g.
+  // trimming a trailing dead tail), pause right there instead of seeking to EOF.
+  function holdEnd(node, atTime) {
     node.mode = 'hold'
     node.held = node.current
     node.glide = null
     remember(node)
     try { node.video.pause() } catch (e) {}
     try {
-      if (node.video.duration) node.video.currentTime = Math.max(0, node.video.duration - 0.05)
+      if (isFinite(atTime) && atTime >= 0) {
+        node.video.currentTime = atTime
+      } else if (node.video.duration) {
+        node.video.currentTime = Math.max(0, node.video.duration - 0.05)
+      }
     } catch (e) {}
     armAmbient(node)
   }
@@ -230,7 +237,7 @@
       node.playedAt[name] = Date.now()
       if (action.group === 'social') node.lastSocial = name
     }
-    // walk/jog are loops in the manifest but must run exactly one cycle so the
+    // walk is a loop in the manifest but must run exactly one cycle so the
     // tail of the clip (the turn back) can finish at a known moment.
     node.video.loop = action.play === 'loop' && action.then !== 'hold'
     setFace(node, node.face || 1)
@@ -278,14 +285,27 @@
 
   // Each locomotion clip answers differently to horizontal mirroring, so the
   // table stores the travel direction it must be flipped for: 1 = moving right,
-  // -1 = moving left. walk/dodge read correctly when moving left (mirror on
-  // leftward travel), jog reads backwards the same way and needs the opposite.
-  var LOCO_MIRROR = { walk: -1, dodge: -1, jog: 1 }
+  // -1 = moving left. walk reads correctly when moving left (mirror on leftward travel).
+  var LOCO_MIRROR = { walk: -1 }
 
-  // Seconds at the head and tail of a locomotion clip that show the turn into
-  // and back out of the travel direction. The pet stands still there and only
-  // translates in between, so the turn is never mixed with the slide.
-  var LOCO_TURN = { walk: { lead: 1.2, trail: 1.2 }, jog: { lead: 0.6, trail: 0.6 } }
+  // Active translation window within a locomotion clip (in seconds):
+  //   [0, moveStart)        -> turning into travel direction (no translation)
+  //   [moveStart, moveEnd]  -> walking stride (translates smoothly)
+  //   (moveEnd, clipEnd]    -> turning back to rest pose (no translation)
+  //   > clipEnd             -> unused tail, trimmed by finishing at clipEnd
+  var LOCO_WINDOW = { walk: { moveStart: 0.9, moveEnd: 3.9, clipEnd: 5.0 } }
+
+  function locoWindowOf(action) {
+    if (!action) return null
+    var base = LOCO_WINDOW[action.group]
+    var hasCustom = isFinite(action.moveStart) || isFinite(action.moveEnd) || isFinite(action.clipEnd)
+    if (!base && !hasCustom) return null
+    return {
+      moveStart: isFinite(action.moveStart) ? action.moveStart : (base ? base.moveStart : 0),
+      moveEnd: isFinite(action.moveEnd) ? action.moveEnd : (base ? base.moveEnd : 0),
+      clipEnd: isFinite(action.clipEnd) ? action.clipEnd : (base ? base.clipEnd : 0),
+    }
+  }
 
   function setFace(node, dir) {
     if (dir) node.face = dir < 0 ? -1 : 1
@@ -438,28 +458,35 @@
     try { localStorage.setItem(POS_PREFIX + node.pet.id, JSON.stringify(node.pos)) } catch (e) {}
   }
 
+  // Smooth trapezoidal ease: gentle ramp at the first/last 6% of the walk
+  // window, strictly constant speed in the middle so footsteps never skate.
+  function walkEase(p) {
+    if (p <= 0) return 0
+    if (p >= 1) return 1
+    var r = 0.06
+    if (p < r) return (0.5 * p * p) / (r * (1 - r))
+    if (p > 1 - r) return 1 - (0.5 * (1 - p) * (1 - p)) / (r * (1 - r))
+    return (p - 0.5 * r) / (1 - r)
+  }
+
   function beginGlide(node, left, bottom, kind) {
+    if (!isRest(node)) return
     var to = clampPos({ left: left, bottom: bottom })
     var dx = to.left - node.pos.left
     var dy = to.bottom - node.pos.bottom
     if (Math.hypot(dx, dy) < 8) return
-    var far = Math.abs(dx) > 380 && clipByGroup(node.pet, 'jog')
-    var speed = kind === 'dodge' ? 240 : far ? 168 : 92
-    var current = actionOf(node.pet, node.current)
-    var moving = current && (current.group === 'walk' || current.group === 'jog')
-
-    var name = ''
-    if (kind === 'dodge') name = clipByGroup(node.pet, 'dodge') || clipByGroup(node.pet, 'jog') || clipByGroup(node.pet, 'walk')
-    else if (far) name = clipByGroup(node.pet, 'jog')
-    else name = clipByGroup(node.pet, 'walk')
+    var speed = Math.round(92 * (state.config.size / 240))
+    var name = clipByGroup(node.pet, 'walk')
     var action = actionOf(node.pet, name)
-    var turn = action && LOCO_TURN[action.group]
+    var win = locoWindowOf(action)
 
-    if (turn && kind !== 'dodge') {
+    if (win) {
       node.glide = {
         kind: kind, dir: dx < 0 ? -1 : 1, speed: speed,
-        lead: turn.lead, trail: turn.trail,
-        from: { left: node.pos.left, bottom: node.pos.bottom }, plan: null,
+        moveStart: win.moveStart, moveEnd: win.moveEnd, clipEnd: win.clipEnd,
+        targetLeft: to.left,
+        from: { left: node.pos.left, bottom: node.pos.bottom },
+        started: false, plan: null,
       }
     } else {
       node.glide = {
@@ -471,75 +498,68 @@
       }
     }
     setFace(node, dx || node.face || 1)
-    if (!isRest(node) && !(kind === 'dodge' && moving)) return
-    // A held clip is frozen on its last frame, so re-playing the same locomotion
+    // A held clip is frozen on its rest frame, so re-playing the same locomotion
     // clip still has to happen or the pet would slide across without animating.
     if (name && (node.current !== name || node.video.paused)) play(node, name)
   }
 
-  // Locomotion position comes from the clip's own clock: nothing moves during the
-  // head turn, the pet travels for one walking window, then the tail turn plays
-  // while it stands still.
+  // Locomotion position comes strictly from the clip's own clock:
+  //   0 .. moveStart      -> turning in place (pos stays at g.from)
+  //   moveStart .. moveEnd -> walking (translates smoothly)
+  //   moveEnd .. clipEnd   -> turning back in place (pos stays at destination)
+  //   >= clipEnd           -> finishes immediately, skipping any trailing dead tail
   function stepClipGlide(node, g) {
+    if (node.ignoreEnded || node.video.seeking || node.video.readyState < 1) return
     var dur = node.video.duration
     if (!isFinite(dur) || dur <= 0) return
-    if (!g.plan) {
-      var travel = Math.max(0.2, dur - g.lead - g.trail)
-      var room = g.dir > 0 ? window.innerWidth - state.config.size - g.from.left : g.from.left
-      g.plan = { travel: travel, dist: Math.min(g.speed * travel, Math.max(0, room)),
-        deadline: performance.now() + (dur + 1.5) * 1000 }
+    var t = node.video.currentTime
+    if (!g.started) {
+      // Guard against stale end-of-clip timestamp when replaying the same src.
+      if (t > 0.5) return
+      g.started = true
     }
-    var p = Math.max(0, Math.min(1, (node.video.currentTime - g.lead) / g.plan.travel))
-    var eased = p * p * (3 - 2 * p)
+    if (!g.plan) {
+      var clipEnd = g.clipEnd > 0 ? Math.min(g.clipEnd, dur) : dur
+      var moveStart = Math.max(0, Math.min(g.moveStart, clipEnd))
+      var moveEnd = g.moveEnd > moveStart ? Math.min(g.moveEnd, clipEnd) : clipEnd
+      var travel = Math.max(0.2, moveEnd - moveStart)
+      var room = g.dir > 0 ? window.innerWidth - state.config.size - g.from.left : g.from.left
+      var want = Math.abs(g.targetLeft - g.from.left)
+      var dist = Math.min(want, g.speed * travel, Math.max(0, room))
+      g.plan = {
+        moveStart: moveStart, moveEnd: moveEnd, clipEnd: clipEnd,
+        travel: travel, dist: dist,
+        deadline: performance.now() + (clipEnd + 1.5) * 1000,
+      }
+    }
+    var p = Math.max(0, Math.min(1, (t - g.plan.moveStart) / g.plan.travel))
+    var eased = walkEase(p)
     applyPos(node, { left: g.from.left + g.dir * g.plan.dist * eased, bottom: g.from.bottom })
+    if (g.plan.clipEnd < dur - 0.05 && t >= g.plan.clipEnd) {
+      finishGlide(node, g.plan.clipEnd)
+    }
   }
 
-  function finishGlide(node) {
+  function finishGlide(node, holdAt) {
     node.glide = null
     remember(node)
     var action = actionOf(node.pet, node.current)
-    if (action && (action.group === 'walk' || action.group === 'jog' || action.group === 'dodge')) {
+    if (action && action.group === 'walk') {
       if (node.pet.home && node.pet.home !== node.current) play(node, node.pet.home)
-      else holdEnd(node)
+      else holdEnd(node, holdAt)
     }
     node.nextWander = performance.now() + 1600 + Math.random() * 2400
-  }
-
-  function cursorNear(node) {
-    var cursor = state.cursor
-    if (!cursor) return false
-    var s = state.config.size
-    var cx = node.pos.left + s / 2
-    var cy = window.innerHeight - node.pos.bottom - s / 2
-    return Math.hypot(cursor.x - cx, cursor.y - cy) < s * 0.36
   }
 
   function stepPet(node, now) {
     if (!node.host.isConnected || node.dragging || node.menuOpen || node.pressing) {
       node.glide = null
-      node.hoverSince = 0
       return
     }
-    var dodging = node.glide && node.glide.kind === 'dodge' && now - node.glide.start < 520
-    if (!dodging && cursorNear(node)) {
-      if (!node.hoverSince) node.hoverSince = now
-      if (now - node.hoverSince > 180) {
-        var dir = (node.pos.left + state.config.size / 2) < state.cursor.x ? -1 : 1
-        var left = node.pos.left + dir * (150 + Math.random() * 80)
-        var spot = clearSpot(left) || clampPos({ left: left, bottom: 16 })
-        beginGlide(node, spot.left, spot.bottom, 'dodge')
-        if (!node.glide && isRest(node)) {
-          var block = clipByGroup(node.pet, 'block')
-          if (block && node.current !== block && cooled(node, block)) play(node, block)
-        }
-      }
-    } else if (!cursorNear(node)) {
-      node.hoverSince = 0
-    }
-    if (!node.glide && hitsObstacle(node.pos.left, node.pos.bottom)) {
+    if (!node.glide && isRest(node) && hitsObstacle(node.pos.left, node.pos.bottom)) {
       var away = node.pos.left + (node.pos.left < window.innerWidth / 2 ? 200 : -200)
       var clear = clearSpot(away) || clampPos({ left: away, bottom: standBottom(away) })
-      beginGlide(node, clear.left, clear.bottom, 'dodge')
+      beginGlide(node, clear.left, clear.bottom, 'wander')
     }
     if (!node.glide && isRest(node) && now >= (node.nextExpression || Infinity)) {
       var next = pickExpression(node)
@@ -553,7 +573,7 @@
       var dir = Math.random() < 0.5 ? -1 : 1
       if (node.pos.left < 80) dir = 1
       else if (node.pos.left > window.innerWidth - state.config.size - 80) dir = -1
-      var reach = Math.random() < 0.35 ? 900 : 420
+      var reach = 420
       var spot = null
       for (var n = 0; n < 3 && !spot; n += 1) {
         spot = clearSpot(node.pos.left + dir * reach)
@@ -564,10 +584,10 @@
     }
     if (!node.glide) return
     var g = node.glide
-    if (g.kind !== 'dodge') {
+    if (g.moveStart !== undefined) {
       stepClipGlide(node, g)
       // Safety net for a clip that never reports 'ended' (blocked autoplay).
-      if (g.plan && now >= g.plan.deadline) finishGlide(node)
+      if (node.glide && g.plan && now >= g.plan.deadline) finishGlide(node, g.plan.clipEnd)
       return
     }
     var t = Math.min(1, (now - g.start) / g.dur)
@@ -636,7 +656,6 @@
       glide: null,
       nextWander: 0,
       nextExpression: Infinity,
-      hoverSince: 0,
       face: 1,
       menuOpen: false,
     }
@@ -825,6 +844,9 @@
       + '<div class="hd"><b>桌宠管理</b><button class="x" title="收起">×</button></div>'
       + '<div class="list"></div>'
       + '<div class="sep"></div>'
+      + '<div class="row"><span class="lab">显示大小</span><span class="cap">'
+      + '<button class="sminus" title="缩小">−</button><b class="sizev">320</b><button class="splus" title="放大">＋</button>'
+      + '</span></div>'
       + '<div class="row"><span class="lab">最多同时显示</span><span class="cap">'
       + '<button class="minus" title="减少">−</button><b class="maxv">2</b><button class="plus" title="增加">＋</button>'
       + '</span></div>'
@@ -834,8 +856,19 @@
 
     var list = shadow.querySelector('.list')
     var maxv = shadow.querySelector('.maxv')
+    var sizev = shadow.querySelector('.sizev')
 
     shadow.querySelector('.x').addEventListener('click', function () { setPanel(false) })
+    shadow.querySelector('.sminus').addEventListener('click', function () {
+      state.config.size = Math.max(MIN_SIZE, state.config.size - 20)
+      state.config.customSize = true
+      writeConfig(); updateSize(); refreshPanel()
+    })
+    shadow.querySelector('.splus').addEventListener('click', function () {
+      state.config.size = Math.min(MAX_SIZE, state.config.size + 20)
+      state.config.customSize = true
+      writeConfig(); updateSize(); refreshPanel()
+    })
     shadow.querySelector('.minus').addEventListener('click', function () {
       state.config.max = Math.max(1, state.config.max - 1)
       writeConfig(); applyLayout()
@@ -866,7 +899,7 @@
       applyLayout()
     })
 
-    state.panel = { host: host, shadow: shadow, list: list, maxv: maxv }
+    state.panel = { host: host, shadow: shadow, list: list, maxv: maxv, sizev: sizev }
     document.body.appendChild(host)
   }
 
@@ -874,6 +907,7 @@
     var p = state.panel
     if (!p) return
     p.maxv.textContent = String(state.config.max)
+    if (p.sizev) p.sizev.textContent = String(state.config.size)
     if (state.pets.length === 0) {
       p.list.innerHTML = '<div class="note">未发现在 assets/ 下找到任何素材。</div>'
       return
@@ -961,9 +995,6 @@
         applyPos(state.nodes[id], state.nodes[id].pos)
       })
       if (state.menu) placeMenu(state.menu.node)
-    })
-    window.addEventListener('pointermove', function (event) {
-      state.cursor = { x: event.clientX, y: event.clientY }
     })
     document.addEventListener('pointerdown', function (event) {
       if (!state.menu) return
