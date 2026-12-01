@@ -178,7 +178,7 @@
 
   // Hold the finished pose, then start another expression on her own.
   function armAmbient(node) {
-    node.nextExpression = performance.now() + 3200 + Math.random() * 4200
+    node.nextExpression = performance.now() + 1600 + Math.random() * 2000
   }
 
   var ACTION_LABELS = {
@@ -197,10 +197,21 @@
       play(node, node.pet.home)
       return
     }
+    holdEnd(node)
+    node.nextWander = performance.now() + 900 + Math.random() * 1200
+  }
+
+  // Freeze the current clip on its last frame. Every clip is authored to end in
+  // the rest pose, so the held frame is the pose the pet rests in.
+  function holdEnd(node) {
     node.mode = 'hold'
     node.held = node.current
+    node.glide = null
+    remember(node)
     try { node.video.pause() } catch (e) {}
-    node.nextWander = performance.now() + 900 + Math.random() * 1200
+    try {
+      if (node.video.duration) node.video.currentTime = Math.max(0, node.video.duration - 0.05)
+    } catch (e) {}
     armAmbient(node)
   }
 
@@ -219,7 +230,9 @@
       node.playedAt[name] = Date.now()
       if (action.group === 'social') node.lastSocial = name
     }
-    node.video.loop = action.play === 'loop'
+    // walk/jog are loops in the manifest but must run exactly one cycle so the
+    // tail of the clip (the turn back) can finish at a known moment.
+    node.video.loop = action.play === 'loop' && action.then !== 'hold'
     setFace(node, node.face || 1)
     if (node.video.getAttribute('src') !== action.url) {
       node.video.setAttribute('src', action.url)
@@ -263,10 +276,22 @@
     }
   }
 
+  // Each locomotion clip answers differently to horizontal mirroring, so the
+  // table stores the travel direction it must be flipped for: 1 = moving right,
+  // -1 = moving left. walk/dodge read correctly when moving left (mirror on
+  // leftward travel), jog reads backwards the same way and needs the opposite.
+  var LOCO_MIRROR = { walk: -1, dodge: -1, jog: 1 }
+
+  // Seconds at the head and tail of a locomotion clip that show the turn into
+  // and back out of the travel direction. The pet stands still there and only
+  // translates in between, so the turn is never mixed with the slide.
+  var LOCO_TURN = { walk: { lead: 1.2, trail: 1.2 }, jog: { lead: 0.6, trail: 0.6 } }
+
   function setFace(node, dir) {
     if (dir) node.face = dir < 0 ? -1 : 1
     var action = actionOf(node.pet, node.current)
-    var mirror = action && (action.group === 'walk' || action.group === 'jog' || action.group === 'dodge') && node.face < 0
+    var mirrorFor = action && LOCO_MIRROR[action.group]
+    var mirror = mirrorFor ? (mirrorFor > 0 ? node.face > 0 : node.face < 0) : false
     node.video.style.transform = mirror ? 'scaleX(-1)' : ''
   }
 
@@ -420,48 +445,53 @@
     if (Math.hypot(dx, dy) < 8) return
     var far = Math.abs(dx) > 380 && clipByGroup(node.pet, 'jog')
     var speed = kind === 'dodge' ? 240 : far ? 168 : 92
-    node.glide = {
-      from: { left: node.pos.left, bottom: node.pos.bottom },
-      to: to,
-      start: performance.now(),
-      dur: Math.max(280, (Math.hypot(dx, dy) / speed) * 1000),
-      kind: kind,
-    }
-    setFace(node, dx || node.face || 1)
     var current = actionOf(node.pet, node.current)
     var moving = current && (current.group === 'walk' || current.group === 'jog')
-    if (!isRest(node) && !(kind === 'dodge' && moving)) return
+
     var name = ''
     if (kind === 'dodge') name = clipByGroup(node.pet, 'dodge') || clipByGroup(node.pet, 'jog') || clipByGroup(node.pet, 'walk')
     else if (far) name = clipByGroup(node.pet, 'jog')
     else name = clipByGroup(node.pet, 'walk')
-    if (name && node.current !== name) play(node, name)
+    var action = actionOf(node.pet, name)
+    var turn = action && LOCO_TURN[action.group]
+
+    if (turn && kind !== 'dodge') {
+      node.glide = {
+        kind: kind, dir: dx < 0 ? -1 : 1, speed: speed,
+        lead: turn.lead, trail: turn.trail,
+        from: { left: node.pos.left, bottom: node.pos.bottom }, plan: null,
+      }
+    } else {
+      node.glide = {
+        from: { left: node.pos.left, bottom: node.pos.bottom },
+        to: to,
+        start: performance.now(),
+        dur: Math.max(280, (Math.hypot(dx, dy) / speed) * 1000),
+        kind: kind,
+      }
+    }
+    setFace(node, dx || node.face || 1)
+    if (!isRest(node) && !(kind === 'dodge' && moving)) return
+    // A held clip is frozen on its last frame, so re-playing the same locomotion
+    // clip still has to happen or the pet would slide across without animating.
+    if (name && (node.current !== name || node.video.paused)) play(node, name)
   }
 
-  function restoreHeld(node) {
-    var action = actionOf(node.pet, node.held)
-    if (!action) { node.mode = 'hold'; return }
-    node.current = node.held
-    node.mode = 'hold'
-    node.video.loop = false
-    setFace(node, 1)
-    function park() {
-      try {
-        if (node.video.duration) node.video.currentTime = Math.max(0, node.video.duration - 0.05)
-      } catch (e) {}
-      try { node.video.pause() } catch (e) {}
+  // Locomotion position comes from the clip's own clock: nothing moves during the
+  // head turn, the pet travels for one walking window, then the tail turn plays
+  // while it stands still.
+  function stepClipGlide(node, g) {
+    var dur = node.video.duration
+    if (!isFinite(dur) || dur <= 0) return
+    if (!g.plan) {
+      var travel = Math.max(0.2, dur - g.lead - g.trail)
+      var room = g.dir > 0 ? window.innerWidth - state.config.size - g.from.left : g.from.left
+      g.plan = { travel: travel, dist: Math.min(g.speed * travel, Math.max(0, room)),
+        deadline: performance.now() + (dur + 1.5) * 1000 }
     }
-    if (node.video.getAttribute('src') !== action.url) {
-      node.ignoreEnded = true
-      node.video.setAttribute('src', action.url)
-      node.video.addEventListener('loadeddata', function once() {
-        node.video.removeEventListener('loadeddata', once)
-        park()
-        node.ignoreEnded = false
-      })
-    } else {
-      park()
-    }
+    var p = Math.max(0, Math.min(1, (node.video.currentTime - g.lead) / g.plan.travel))
+    var eased = p * p * (3 - 2 * p)
+    applyPos(node, { left: g.from.left + g.dir * g.plan.dist * eased, bottom: g.from.bottom })
   }
 
   function finishGlide(node) {
@@ -470,11 +500,7 @@
     var action = actionOf(node.pet, node.current)
     if (action && (action.group === 'walk' || action.group === 'jog' || action.group === 'dodge')) {
       if (node.pet.home && node.pet.home !== node.current) play(node, node.pet.home)
-      else if (node.held && node.held !== node.current) restoreHeld(node)
-      else {
-        node.mode = 'hold'
-        try { node.video.pause() } catch (e) {}
-      }
+      else holdEnd(node)
     }
     node.nextWander = performance.now() + 1600 + Math.random() * 2400
   }
@@ -524,17 +550,26 @@
       }
     }
     if (!node.glide && isRest(node) && now >= (node.nextWander || 0)) {
+      var dir = Math.random() < 0.5 ? -1 : 1
+      if (node.pos.left < 80) dir = 1
+      else if (node.pos.left > window.innerWidth - state.config.size - 80) dir = -1
+      var reach = Math.random() < 0.35 ? 900 : 420
       var spot = null
-      for (var n = 0; n < 8 && !spot; n += 1) {
-        var left = 16 + Math.random() * Math.max(40, window.innerWidth - state.config.size - 32)
-        if (Math.abs(left - node.pos.left) < 64) left += left < window.innerWidth / 2 ? 120 : -120
-        spot = clearSpot(left)
+      for (var n = 0; n < 3 && !spot; n += 1) {
+        spot = clearSpot(node.pos.left + dir * reach)
+        reach = Math.round(reach * 0.6)
       }
       if (spot) beginGlide(node, spot.left, spot.bottom, 'wander')
       if (!node.glide) node.nextWander = now + 1800
     }
     if (!node.glide) return
     var g = node.glide
+    if (g.kind !== 'dodge') {
+      stepClipGlide(node, g)
+      // Safety net for a clip that never reports 'ended' (blocked autoplay).
+      if (g.plan && now >= g.plan.deadline) finishGlide(node)
+      return
+    }
     var t = Math.min(1, (now - g.start) / g.dur)
     var eased = t * t * (3 - 2 * t)
     applyPos(node, {
