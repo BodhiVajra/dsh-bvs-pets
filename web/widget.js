@@ -15,7 +15,7 @@
   var MAX_ALLOWED = 8
   var MIN_SIZE = 120
   var MAX_SIZE = 480
-  var DEFAULT_SIZE = 320
+  var DEFAULT_SIZE = 280
 
   var state = {
     pets: [],
@@ -222,10 +222,17 @@
     armAmbient(node)
   }
 
+  function applyFaceTransform(video, action, face) {
+    var mirrorFor = action && LOCO_MIRROR[action.group]
+    var mirror = mirrorFor ? (mirrorFor > 0 ? face > 0 : face < 0) : false
+    video.style.transform = mirror ? 'scaleX(-1)' : ''
+  }
+
   function play(node, name) {
     var action = actionOf(node.pet, name)
     if (!action || !action.url) return
     clearAmbient(node)
+    if (node.fadeTimer) { clearTimeout(node.fadeTimer); node.fadeTimer = 0 }
     node.nextExpression = Infinity
     node.playSeq = (node.playSeq || 0) + 1
     var seq = node.playSeq
@@ -237,21 +244,62 @@
       node.playedAt[name] = Date.now()
       if (action.group === 'social') node.lastSocial = name
     }
+
+    var firstShow = !node.hasShown
+    var prev = node.video
+    var nextIdx = firstShow ? node.activeIdx : (1 - node.activeIdx)
+    var next = node.videos[nextIdx]
+
+    // Prepare the incoming layer off-screen without touching the outgoing layer's
+    // transform or opacity, eliminating flicker and premature mirror-flips.
+    next.style.transition = 'none'
+    if (firstShow) next.classList.add('active')
+    else next.classList.remove('active')
+
     // walk is a loop in the manifest but must run exactly one cycle so the
     // tail of the clip (the turn back) can finish at a known moment.
-    node.video.loop = action.play === 'loop' && action.then !== 'hold'
-    setFace(node, node.face || 1)
-    if (node.video.getAttribute('src') !== action.url) {
-      node.video.setAttribute('src', action.url)
+    next.loop = action.play === 'loop' && action.then !== 'hold'
+    applyFaceTransform(next, action, node.face || 1)
+
+    if (next.getAttribute('src') !== action.url) {
+      next.setAttribute('src', action.url)
     } else {
-      try { node.video.currentTime = 0 } catch (e) {}
+      try { next.currentTime = 0 } catch (e) {}
     }
-    node.video.addEventListener('playing', function onPlaying() {
-      node.video.removeEventListener('playing', onPlaying)
+
+    var committed = false
+    function commit() {
+      if (committed) return
+      committed = true
+      next.removeEventListener('playing', commit)
       if (node.playSeq !== seq) return
+      node.hasShown = true
+      node.activeIdx = nextIdx
+      node.video = next
+      node.wrap.classList.remove('no-asset')
       node.ignoreEnded = false
-    })
-    var started = node.video.play()
+
+      if (!firstShow && prev && prev !== next) {
+        // Trigger a smooth 180ms crossfade once the first frame of `next` is live.
+        void next.offsetWidth
+        next.style.transition = ''
+        prev.style.transition = ''
+        next.classList.add('active')
+        prev.classList.remove('active')
+        node.fadeTimer = setTimeout(function () {
+          node.fadeTimer = 0
+          if (prev !== node.video) {
+            try { prev.pause() } catch (e) {}
+          }
+        }, 220)
+      } else {
+        next.style.transition = ''
+        next.classList.add('active')
+      }
+    }
+
+    next.addEventListener('playing', commit)
+    var started = next.play()
     if (started && started.catch) started.catch(function () {})
   }
 
@@ -261,6 +309,7 @@
     node.current = snap.name
     node.mode = snap.mode
     node.video.loop = !!snap.loop
+    applyFaceTransform(node.video, action, node.face || 1)
     function seek() {
       try { node.video.currentTime = snap.time } catch (e) {}
       if (snap.mode === 'playing') {
@@ -289,20 +338,27 @@
   var LOCO_MIRROR = { walk: -1 }
 
   // Active translation window within a locomotion clip (in seconds):
-  //   [0, moveStart)        -> turning into travel direction (no translation)
-  //   [moveStart, moveEnd]  -> walking stride (translates smoothly)
-  //   (moveEnd, clipEnd]    -> turning back to rest pose (no translation)
-  //   > clipEnd             -> unused tail, trimmed by finishing at clipEnd
-  var LOCO_WINDOW = { walk: { moveStart: 0.9, moveEnd: 3.9, clipEnd: 5.0 } }
+  //   [0, moveStart)         -> turning into travel direction (no translation)
+  //   [moveStart, moveEnd]   -> walking stride (main forward translation)
+  //   (moveEnd, settleEnd]   -> turning back to rest pose; `settleComp` (fraction
+  //                             of sprite width) counters internal frame drift so
+  //                             the pet turns in place without sliding backward
+  //   > clipEnd              -> unused tail, trimmed by finishing at clipEnd
+  var LOCO_WINDOW = {
+    walk: { moveStart: 0.9, moveEnd: 3.9, settleEnd: 5.5, settleComp: 0.118, clipEnd: 5.75 },
+  }
 
   function locoWindowOf(action) {
     if (!action) return null
     var base = LOCO_WINDOW[action.group]
-    var hasCustom = isFinite(action.moveStart) || isFinite(action.moveEnd) || isFinite(action.clipEnd)
+    var hasCustom = isFinite(action.moveStart) || isFinite(action.moveEnd)
+      || isFinite(action.settleEnd) || isFinite(action.settleComp) || isFinite(action.clipEnd)
     if (!base && !hasCustom) return null
     return {
       moveStart: isFinite(action.moveStart) ? action.moveStart : (base ? base.moveStart : 0),
       moveEnd: isFinite(action.moveEnd) ? action.moveEnd : (base ? base.moveEnd : 0),
+      settleEnd: isFinite(action.settleEnd) ? action.settleEnd : (base ? base.settleEnd : 0),
+      settleComp: isFinite(action.settleComp) ? action.settleComp : (base ? base.settleComp : 0),
       clipEnd: isFinite(action.clipEnd) ? action.clipEnd : (base ? base.clipEnd : 0),
     }
   }
@@ -310,9 +366,7 @@
   function setFace(node, dir) {
     if (dir) node.face = dir < 0 ? -1 : 1
     var action = actionOf(node.pet, node.current)
-    var mirrorFor = action && LOCO_MIRROR[action.group]
-    var mirror = mirrorFor ? (mirrorFor > 0 ? node.face > 0 : node.face < 0) : false
-    node.video.style.transform = mirror ? 'scaleX(-1)' : ''
+    applyFaceTransform(node.video, action, node.face || 1)
   }
 
   function openMenu(node) {
@@ -483,7 +537,9 @@
     if (win) {
       node.glide = {
         kind: kind, dir: dx < 0 ? -1 : 1, speed: speed,
-        moveStart: win.moveStart, moveEnd: win.moveEnd, clipEnd: win.clipEnd,
+        moveStart: win.moveStart, moveEnd: win.moveEnd,
+        settleEnd: win.settleEnd, settleComp: win.settleComp,
+        clipEnd: win.clipEnd,
         targetLeft: to.left,
         from: { left: node.pos.left, bottom: node.pos.bottom },
         started: false, plan: null,
@@ -497,17 +553,20 @@
         kind: kind,
       }
     }
-    setFace(node, dx || node.face || 1)
+    // Store desired facing before play() so the incoming <video> layer gets the
+    // right mirror transform without flipping the outgoing rest pose early.
+    node.face = (dx || node.face || 1) < 0 ? -1 : 1
     // A held clip is frozen on its rest frame, so re-playing the same locomotion
     // clip still has to happen or the pet would slide across without animating.
     if (name && (node.current !== name || node.video.paused)) play(node, name)
   }
 
   // Locomotion position comes strictly from the clip's own clock:
-  //   0 .. moveStart      -> turning in place (pos stays at g.from)
-  //   moveStart .. moveEnd -> walking (translates smoothly)
-  //   moveEnd .. clipEnd   -> turning back in place (pos stays at destination)
-  //   >= clipEnd           -> finishes immediately, skipping any trailing dead tail
+  //   0 .. moveStart       -> turning in place (pos stays at g.from)
+  //   moveStart .. moveEnd -> walking (main forward translation)
+  //   moveEnd .. settleEnd -> turning back; smoothly adds `settleComp * size` to
+  //                           cancel internal frame drift so the pet stays put
+  //   >= clipEnd           -> finishes immediately once turn-back is complete
   function stepClipGlide(node, g) {
     if (node.ignoreEnded || node.video.seeking || node.video.readyState < 1) return
     var dur = node.video.duration
@@ -522,19 +581,28 @@
       var clipEnd = g.clipEnd > 0 ? Math.min(g.clipEnd, dur) : dur
       var moveStart = Math.max(0, Math.min(g.moveStart, clipEnd))
       var moveEnd = g.moveEnd > moveStart ? Math.min(g.moveEnd, clipEnd) : clipEnd
+      var settleEnd = g.settleEnd > moveEnd ? Math.min(g.settleEnd, clipEnd) : moveEnd
       var travel = Math.max(0.2, moveEnd - moveStart)
-      var room = g.dir > 0 ? window.innerWidth - state.config.size - g.from.left : g.from.left
+      var room = Math.max(0, g.dir > 0 ? window.innerWidth - state.config.size - g.from.left : g.from.left)
       var want = Math.abs(g.targetLeft - g.from.left)
-      var dist = Math.min(want, g.speed * travel, Math.max(0, room))
+      var compDist = (g.settleComp > 0 && settleEnd > moveEnd)
+        ? Math.min(g.settleComp * state.config.size, room)
+        : 0
+      var mainDist = Math.min(Math.max(0, want - compDist), g.speed * travel, Math.max(0, room - compDist))
       g.plan = {
-        moveStart: moveStart, moveEnd: moveEnd, clipEnd: clipEnd,
-        travel: travel, dist: dist,
+        moveStart: moveStart, moveEnd: moveEnd, settleEnd: settleEnd, clipEnd: clipEnd,
+        travel: travel, mainDist: mainDist, compDist: compDist,
         deadline: performance.now() + (clipEnd + 1.5) * 1000,
       }
     }
     var p = Math.max(0, Math.min(1, (t - g.plan.moveStart) / g.plan.travel))
-    var eased = walkEase(p)
-    applyPos(node, { left: g.from.left + g.dir * g.plan.dist * eased, bottom: g.from.bottom })
+    var offset = g.plan.mainDist * walkEase(p)
+    if (g.plan.compDist > 0 && t > g.plan.moveEnd) {
+      var sp = Math.max(0, Math.min(1, (t - g.plan.moveEnd) / (g.plan.settleEnd - g.plan.moveEnd)))
+      var se = sp * sp * (3 - 2 * sp)
+      offset += g.plan.compDist * se
+    }
+    applyPos(node, { left: g.from.left + g.dir * offset, bottom: g.from.bottom })
     if (g.plan.clipEnd < dur - 0.05 && t >= g.plan.clipEnd) {
       finishGlide(node, g.plan.clipEnd)
     }
@@ -611,12 +679,16 @@
   var PET_STYLE = [
     ':host{all:initial}',
     '.wrap{',
-    '  width:var(--s,160px);height:var(--s,160px);',
+    '  position:relative;width:var(--s,160px);height:var(--s,160px);',
     '  cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;',
     '  display:block;',
     '}',
     '.wrap.dragging{cursor:grabbing}',
-    '.wrap video{width:100%;height:100%;display:block;pointer-events:none;transform-origin:50% 72%}',
+    '.wrap video{',
+    '  position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;',
+    '  transform-origin:50% 72%;opacity:0;z-index:1;transition:opacity 180ms ease;will-change:opacity;',
+    '}',
+    '.wrap video.active{opacity:1;z-index:2}',
     '.wrap .fallback{display:none;width:100%;height:100%;border-radius:50%;',
     '  background:radial-gradient(circle at 50% 35%,#a5d8ff,#3b82f6 70%);',
     '  box-shadow:0 6px 18px rgba(0,0,0,.16)}',
@@ -631,16 +703,22 @@
     var shadow = host.attachShadow({ mode: 'open' })
     shadow.innerHTML = '<style>' + PET_STYLE + '</style>'
       + '<div class="wrap" title="' + escapeAttr(pet.label) + '（右键选择表情，拖动可移动）">'
-      + '<video muted playsinline autoplay loop></video><div class="fallback"></div></div>'
+      + '<video class="active" muted playsinline></video>'
+      + '<video muted playsinline></video>'
+      + '<div class="fallback"></div></div>'
 
     var wrap = shadow.querySelector('.wrap')
-    var video = shadow.querySelector('video')
+    var videos = Array.prototype.slice.call(shadow.querySelectorAll('video'))
 
     var node = {
       pet: pet,
       host: host,
       wrap: wrap,
-      video: video,
+      videos: videos,
+      activeIdx: 0,
+      video: videos[0],
+      hasShown: false,
+      fadeTimer: 0,
       current: '',
       mode: '',
       held: '',
@@ -730,12 +808,15 @@
       openMenu(node)
     })
 
-    video.addEventListener('error', function () {
-      wrap.classList.add('no-asset')
-    })
-    video.addEventListener('ended', function () {
-      if (node.ignoreEnded || node.video.loop || node.mode !== 'playing') return
-      finishClip(node)
+    videos.forEach(function (v) {
+      v.addEventListener('error', function () {
+        if (v === node.video && !node.hasShown) wrap.classList.add('no-asset')
+      })
+      v.addEventListener('ended', function () {
+        if (v !== node.video) return
+        if (node.ignoreEnded || v.loop || node.mode !== 'playing') return
+        finishClip(node)
+      })
     })
 
     state.nodes[pet.id] = node
@@ -752,8 +833,11 @@
     if (!node) return
     if (state.menu && state.menu.node === node) closeMenu()
     clearAmbient(node)
-    try { node.video.pause() } catch (e) {}
-    try { node.video.removeAttribute('src') } catch (e) {}
+    if (node.fadeTimer) { clearTimeout(node.fadeTimer); node.fadeTimer = 0 }
+    ;(node.videos || [node.video]).forEach(function (v) {
+      try { v.pause() } catch (e) {}
+      try { v.removeAttribute('src') } catch (e) {}
+    })
     if (node.host.parentNode) node.host.parentNode.removeChild(node.host)
     delete state.nodes[id]
   }
@@ -845,7 +929,7 @@
       + '<div class="list"></div>'
       + '<div class="sep"></div>'
       + '<div class="row"><span class="lab">显示大小</span><span class="cap">'
-      + '<button class="sminus" title="缩小">−</button><b class="sizev">320</b><button class="splus" title="放大">＋</button>'
+      + '<button class="sminus" title="缩小">−</button><b class="sizev">280</b><button class="splus" title="放大">＋</button>'
       + '</span></div>'
       + '<div class="row"><span class="lab">最多同时显示</span><span class="cap">'
       + '<button class="minus" title="减少">−</button><b class="maxv">2</b><button class="plus" title="增加">＋</button>'

@@ -1,6 +1,6 @@
 {
   "label": "DeepSeek",
-  "displaySize": 320,
+  "displaySize": 280,
   "entrance": "show",
   "home": "idle",
   "actions": {
@@ -12,6 +12,6 @@
     "sad": { "label": "伤心", "play": "once", "then": "home", "group": "social", "cooldown": 20 },
     "argue": { "label": "狡辩", "play": "once", "then": "home", "group": "social", "cooldown": 20 },
     "show": { "label": "表现", "play": "once", "then": "home", "group": "social", "cooldown": 20 },
-    "walk": { "label": "走路", "play": "loop", "then": "hold", "group": "walk", "moveStart": 0.9, "moveEnd": 3.9, "clipEnd": 5.0 }
+    "walk": { "label": "走路", "play": "loop", "then": "hold", "group": "walk", "moveStart": 0.9, "moveEnd": 3.9, "settleEnd": 5.5, "settleComp": 0.118, "clipEnd": 5.75 }
   }
 }
